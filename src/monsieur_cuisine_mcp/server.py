@@ -267,6 +267,154 @@ async def remove_favorite_recipe(translation_id: int, language: str = MC_API_DEF
 
 
 @mcp.tool
+async def list_custom_lists(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
+    """List the logged-in user's favourite lists.
+
+    "My favourites" groups bookmarks into user-created lists. The response's
+    `customFavoritesLists` holds the implicit `default` list (id 0, every
+    bookmarked recipe) first, then the user's lists with their `recipeCount`
+    and cover photos. Pass a list's `id` to list_recipes_in_list or
+    add_recipes_to_list.
+
+    Requires a saved login session: run `uv run monsieur-cuisine-mcp-login`
+    once beforehand. If no session is saved, this tool raises an error telling
+    the user to do that.
+
+    Args:
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.list_custom_lists(language=language)
+
+
+@mcp.tool
+async def create_custom_list(name: str, language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
+    """Create a favourite list.
+
+    The name is trimmed and must be at most 50 characters; an account can have
+    at most 50 lists. Returns the refreshed list collection.
+
+    Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
+
+    Args:
+        name: The list name, e.g. "Natale".
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.create_custom_list(name=name, language=language)
+
+
+@mcp.tool
+async def rename_custom_list(
+    list_id: int, name: str, language: str = MC_API_DEFAULT_LANGUAGE
+) -> dict:
+    """Rename a favourite list, keeping its current position and state.
+
+    The default list (id 0) cannot be renamed. Requires a saved login session.
+
+    Args:
+        list_id: The list's `id`, from list_custom_lists.
+        name: The new name, at most 50 characters.
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.rename_custom_list(list_id=list_id, name=name, language=language)
+
+
+@mcp.tool
+async def delete_custom_list(list_id: int, language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
+    """Delete a favourite list.
+
+    The recipes are NOT un-bookmarked: they stay in the default list, as the
+    web app's own confirmation dialog states. The default list (id 0) cannot be
+    deleted. This cannot be undone. Requires a saved login session.
+
+    Args:
+        list_id: The list's `id`, from list_custom_lists.
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.delete_custom_list(list_id=list_id, language=language)
+
+
+@mcp.tool
+async def add_recipes_to_list(
+    list_id: int, translation_ids: list[int], language: str = MC_API_DEFAULT_LANGUAGE
+) -> dict:
+    """Add one or more recipes to a favourite list.
+
+    `translation_ids` are the recipes' `translationId` field from a
+    search_recipes/get_recipe result - NOT the numeric `id` those tools use.
+    Like the web app, a recipe added to a list is also kept in the default
+    list, so lists are always subsets of the favourites. Adding a recipe that
+    is already in the list is harmless.
+
+    Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
+
+    Args:
+        list_id: The target list's `id`, from list_custom_lists (not 0).
+        translation_ids: One or more recipe `translationId`s.
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.add_recipes_to_list(
+        list_id=list_id, translation_ids=translation_ids, language=language
+    )
+
+
+@mcp.tool
+async def remove_recipes_from_list(
+    list_id: int, translation_ids: list[int], language: str = MC_API_DEFAULT_LANGUAGE
+) -> dict:
+    """Remove one or more recipes from a favourite list, keeping them bookmarked.
+
+    Only the (recipe, list) pair is removed: the recipes stay in the default
+    list. To un-bookmark a recipe entirely, use remove_favorite_recipe.
+
+    Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
+
+    Args:
+        list_id: The list's `id`, from list_custom_lists (0 targets the
+            default list, i.e. the same as remove_favorite_recipe).
+        translation_ids: One or more recipe `translationId`s.
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.remove_recipes_from_list(
+        list_id=list_id, translation_ids=translation_ids, language=language
+    )
+
+
+@mcp.tool
+async def list_recipes_in_list(
+    list_id: int,
+    page: int = 1,
+    page_size: int = 20,
+    sort_field: str = "date",
+    sort_direction: str = "DESC",
+    language: str = MC_API_DEFAULT_LANGUAGE,
+) -> dict:
+    """List the recipes inside one favourite list, with full recipe details.
+
+    The default list (id 0) works too and is the same view as
+    list_favorite_recipes. Each result's top-level `translationId` is what
+    remove_recipes_from_list expects.
+
+    Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
+
+    Args:
+        list_id: The list's `id`, from list_custom_lists.
+        page: 1-based page number.
+        page_size: Number of recipes per page.
+        sort_field: Field to sort by, e.g. "date", "rating".
+        sort_direction: "ASC" or "DESC".
+        language: Locale for the response, e.g. "pl-PL", "en-US".
+    """
+    return await recipes.list_recipes_in_list(
+        list_id=list_id,
+        page=page,
+        page_size=page_size,
+        sort_field=sort_field,
+        sort_direction=sort_direction,
+        language=language,
+    )
+
+
+@mcp.tool
 async def search_ingredients(
     query: str, count: int = 10, language: str = MC_API_DEFAULT_LANGUAGE
 ) -> dict:

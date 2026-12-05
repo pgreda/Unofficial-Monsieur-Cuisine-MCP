@@ -3,16 +3,16 @@ name = "monsieur-cuisine-mcp"
 version = "0.1.0"
 description = "Unofficial MCP server for integrating with Monsieur Cuisine (Lidl Monsieur Cuisine / LidlOMix)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    # Floor is 3.0 because that is the oldest release this has actually run on;
-    # the previous ">=2.0.0" was never tested against.
-    "fastmcp>=3.0",
+    # Floors are the releases this was last tested against end to end
+    # (2026-12); older ones are not known to work.
+    "fastmcp>=4.2.7",
     # Used directly by the recipe client. It used to arrive only as a transitive
     # dependency of fastmcp, which broke the moment fastmcp 4 switched to httpx2.
-    "httpx>=0.28",
-    "playwright>=1.45",
+    "httpx>=0.29.0",
+    "playwright>=1.65.3",
 ]
 
 [project.scripts]

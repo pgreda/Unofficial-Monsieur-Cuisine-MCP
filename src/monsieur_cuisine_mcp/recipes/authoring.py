@@ -25,6 +25,22 @@ from .payloads import _empty_serving, _recipe_to_put_payload
 
 logger = logging.getLogger(__name__)
 
+# Statuses of a live recipe, which the server re-validates on every edit.
+_PUBLISHED_STATUSES = ("private-publish", "publish")
+
+# Fields a private publish does NOT require but every later edit of the
+# published recipe does: (label, PUT payload key, edit_recipe argument that
+# supplies it). Without one, each edit fails until it is passed.
+_REQUIRED_TO_EDIT_PUBLISHED = (
+    ("cover photo", "detailsImage", "image_path"),
+    ("complexity", "complexityId", "complexity_id"),
+)
+
+
+def _missing_to_edit_published(payload: dict) -> list[tuple[str, str]]:
+    """(label, argument) for each field a published recipe lacks in `payload`."""
+    return [(label, arg) for label, key, arg in _REQUIRED_TO_EDIT_PUBLISHED if not payload.get(key)]
+
 
 async def get_recipe_creation_options(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
     """Fetch the valid option identifiers for creating a recipe in a given
@@ -126,8 +142,9 @@ async def create_recipe(
 
     Pass `image_path` (a local JPEG/PNG/WebP file) to attach a dish photo. It is
     uploaded to the recipe media service and set as both the recipe thumbnail and
-    the details image, exactly like adding a cover photo in the web app. This is
-    the photo a draft needs before it can be published.
+    the details image, exactly like adding a cover photo in the web app. A
+    private publish works without a photo or complexity, but a published recipe
+    missing either cannot be edited until it is added, so set both here.
 
     `complexity_id` and `category_ids` are language-specific; fetch valid values
     via get_recipe_creation_options(language) using the same language first.
@@ -283,9 +300,9 @@ async def edit_recipe(
 
     The recipe is fetched and re-saved as a whole (the update endpoint is a full
     replace), so any field left as None keeps its current value. The recipe keeps
-    its current status; editing a published recipe re-saves it in place (the
-    server still validates completeness and rejects an edit that would make it
-    incomplete).
+    its current status; editing a published recipe re-saves it in place. A
+    published recipe must keep a cover photo and at least one ingredient: the
+    server enforces the photo, this function checks both before writing.
 
     Field semantics mirror create_recipe. Collection fields REPLACE (not merge)
     the current value when supplied: passing `steps` replaces all steps, and
@@ -293,7 +310,8 @@ async def edit_recipe(
     Nutrients are the exception - only the specific values you pass
     (calories/protein/carbohydrate/fat) are overwritten, the rest stay. Pass
     `image_path` to replace the cover photo. `image_ai_generated` marks the
-    (new or existing) cover photo as AI-generated or not; None keeps the flag.
+    (new or existing) cover photo as AI-generated or not; None keeps the flag
+    of the existing photo, while a new `image_path` without it is unmarked.
     """
     recipe = await _get_own_recipe(recipe_id, language, action="edited")
     payload = _recipe_to_put_payload(recipe)
@@ -310,21 +328,23 @@ async def edit_recipe(
         payload["nutrients"] = _merge_nutrients(
             payload.get("nutrients"), calories, protein, carbohydrate, fat
         )
-    if image_path:
-        media = await _upload_recipe_image(image_path, language, bool(image_ai_generated))
-        payload["thumbnail"] = media["landscape_ref"]
-        payload["detailsImage"] = media["landscape_ref"]
-    elif image_ai_generated is not None:
-        # Only (un)mark the existing cover photo as AI-generated.
-        if not (payload.get("thumbnail") or payload.get("detailsImage")):
+    # The server accepts a private publish without a cover photo or complexity,
+    # but then rejects every later edit of the published recipe until they are
+    # added, with messages like "complexityId must not be greater than
+    # 9007199254740991". Say what is missing before any write.
+    published = recipe.get("status") in _PUBLISHED_STATUSES
+    if published:
+        missing = [
+            (label, arg) for label, arg in _missing_to_edit_published(payload)
+            if not (arg == "image_path" and image_path)
+        ]
+        if missing:
             raise ValueError(
-                f"Recipe {recipe_id} has no cover photo to mark - pass image_path "
-                "together with image_ai_generated"
+                f"Recipe {recipe_id} is published ({recipe.get('status')}) but has no "
+                f"{' or '.join(label for label, _ in missing)}, and the server rejects any "
+                f"edit of a published recipe without {'it' if len(missing) == 1 else 'them'}. Pass "
+                f"{' and '.join(arg for _, arg in missing)} in this same edit - nothing was changed."
             )
-        for key in ("thumbnail", "detailsImage"):
-            if payload.get(key):
-                payload[key]["portraitIsAiGenerated"] = image_ai_generated
-                payload[key]["landscapeIsAiGenerated"] = image_ai_generated
 
     # Serving-level edits operate on the default (first) serving size.
     serving_changed = any(
@@ -349,6 +369,40 @@ async def edit_recipe(
                 ingredients, ingredient_groups, language
             )
         payload["servingSizes"] = servings
+
+    if published and serving_changed:
+        # The server does NOT reject these: it would save a published recipe
+        # with no ingredients or no steps at all.
+        serving = payload["servingSizes"][0]
+        groups = serving.get("ingredientGroups") or []
+        emptied = [
+            name for name, empty in (
+                ("ingredients", not any(group.get("ingredients") for group in groups)),
+                ("steps", steps is not None and not serving.get("steps")),
+            ) if empty
+        ]
+        if emptied:
+            raise ValueError(
+                f"Recipe {recipe_id} is published; the edit would leave it with no "
+                f"{' and no '.join(emptied)} - nothing was changed."
+            )
+
+    # Uploaded last, so an invalid edit above does not leave an orphan photo.
+    if image_path:
+        media = await _upload_recipe_image(image_path, language, bool(image_ai_generated))
+        payload["thumbnail"] = media["landscape_ref"]
+        payload["detailsImage"] = media["landscape_ref"]
+    elif image_ai_generated is not None:
+        # Only (un)mark the existing cover photo as AI-generated.
+        if not (payload.get("thumbnail") or payload.get("detailsImage")):
+            raise ValueError(
+                f"Recipe {recipe_id} has no cover photo to mark - pass image_path "
+                "together with image_ai_generated"
+            )
+        for key in ("thumbnail", "detailsImage"):
+            if payload.get(key):
+                payload[key]["portraitIsAiGenerated"] = image_ai_generated
+                payload[key]["landscapeIsAiGenerated"] = image_ai_generated
 
     try:
         await _call_proxy_api(

@@ -5,7 +5,7 @@ import re
 import urllib.parse
 
 from ..config import MC_API_DEFAULT_LANGUAGE, MC_API_WRITE_TIMEOUT_SECONDS
-from .client import MCRequestError, _call_proxy_api
+from .client import API_CODE_INSUFFICIENT_PERMISSION, MCRequestError, _call_proxy_api
 
 logger = logging.getLogger(__name__)
 
@@ -13,16 +13,23 @@ logger = logging.getLogger(__name__)
 async def _get_own_recipe(recipe_id: int, language: str, *, action: str) -> dict:
     """Fetch one of the user's own recipes, raising a clear error if the id is
     not one of theirs. A missing/foreign id comes back as HTTP 200 with an
-    empty/null body rather than a 4xx, so guard explicitly."""
-    current = await _call_proxy_api(
-        f"api/v3/auth/user/recipes/{recipe_id}", method="GET", language=language
+    empty/null body rather than a 4xx, and someone else's recipe as 403
+    "Insufficient permission", so both get the same explicit message."""
+    not_found = MCRequestError(
+        f"Recipe {recipe_id} was not found among your recipes. Check the id "
+        f"(it must be one of your own recipes) - nothing was {action}."
     )
+    try:
+        current = await _call_proxy_api(
+            f"api/v3/auth/user/recipes/{recipe_id}", method="GET", language=language
+        )
+    except MCRequestError as exc:
+        if exc.api_code == API_CODE_INSUFFICIENT_PERMISSION:
+            raise not_found from None
+        raise
     recipe = (current.get("data") or {}).get("recipe") or {}
     if not recipe:
-        raise MCRequestError(
-            f"Recipe {recipe_id} was not found among your recipes. Check the id "
-            f"(it must be one of your own recipes) - nothing was {action}."
-        )
+        raise not_found
     return recipe
 
 
@@ -59,11 +66,13 @@ async def _patch_recipe_status(recipe_id: int, status: str, language: str, *, ac
 
 
 async def _set_recipe_status(
-    recipe_id: int, status: str, language: str, *, action: str
+    recipe_id: int, status: str, language: str, *, action: str, recipe: dict | None = None
 ) -> dict:
     """Fetch a user recipe (validating ownership) and change its status,
-    reporting the title and prior status. `action` only words error messages."""
-    recipe = await _get_own_recipe(recipe_id, language, action=action)
+    reporting the title and prior status. `action` only words error messages;
+    pass `recipe` when the caller has already fetched it."""
+    if recipe is None:
+        recipe = await _get_own_recipe(recipe_id, language, action=action)
     previous_status = recipe.get("status")
     title = recipe.get("title")
     await _patch_recipe_status(recipe_id, status, language, action=action)
@@ -97,6 +106,9 @@ async def delete_recipe(recipe_id: int, language: str = MC_API_DEFAULT_LANGUAGE)
     recipe = await _get_own_recipe(recipe_id, language, action="deleted")
     previous_status = recipe.get("status")
     title = recipe.get("title")
+    if previous_status == "trash":
+        # The server accepts trash -> trash and reports success.
+        raise MCRequestError(f"Recipe {recipe_id} ({title!r}) is already in trash - nothing was deleted.")
 
     # A recipe in editorial review ("pending") cannot go straight to trash; the
     # backend only allows pending -> private-publish -> trash. Step via private
@@ -126,8 +138,9 @@ async def restore_recipe(recipe_id: int, language: str = MC_API_DEFAULT_LANGUAGE
     this can bring it back. The web app can't do this (it has no trash view), but
     the API allows trash -> draft. The recipe returns as a DRAFT regardless of
     what it was before (its pre-trash status isn't recoverable), so re-publish it
-    with publish_recipe if it was published. Find trashed recipes with
-    list_my_recipes(status="trash").
+    with publish_recipe if it was published. Trashed recipes cannot be listed
+    (list_my_recipes(status="trash") returns only their count), so the id has
+    to come from delete_recipe's result or the user.
 
     Meaningful only on a trashed recipe. On an already-published recipe it fails
     (the backend won't move a live recipe back to draft); on one that is already
@@ -157,29 +170,53 @@ async def publish_recipe(
     between public and private (pending <-> private-publish are both allowed).
 
     The recipe must be complete or the server refuses to publish it (a clear
-    "not complete" error is raised listing what is missing): it needs a cover
-    photo, complexity, categories, a serving size, at least one ingredient, and
-    a non-empty title on every step and ingredient group. Build the draft with
-    create_recipe first, then publish it here.
+    "not complete" error is raised listing what is missing): it needs a serving
+    size, at least one ingredient, and a non-empty title on every step and
+    ingredient group. Build the draft with create_recipe first, then publish it
+    here.
+
+    A private publish does not enforce a cover photo or complexity, but a
+    published recipe without either cannot be edited afterwards until it is
+    added (edit_recipe with image_path / complexity_id). The result then
+    carries a `warning` saying so. Categories are optional throughout.
 
     NOTE: a published recipe cannot be turned back into a draft - the platform
     forbids it (there is no "unpublish to draft"). To take a recipe down, either
     switch it to private (private=True) or remove it with delete_recipe.
     """
     status = "private-publish" if private else "pending"
-    result = await _set_recipe_status(recipe_id, status, language, action="published")
-    return {
+    recipe = await _get_own_recipe(recipe_id, language, action="published")
+    result = await _set_recipe_status(recipe_id, status, language, action="published", recipe=recipe)
+    result = {
         **result,
         "published": True,
         "visibility": "private" if private else "public",
         "in_review": not private,
     }
+    # A private publish does not enforce these, but every later edit of the
+    # published recipe fails until they are added (see edit_recipe).
+    complexity = recipe.get("complexity")
+    missing = [
+        (label, arg) for label, arg, present in (
+            ("cover photo", "image_path", recipe.get("detailsImage")),
+            ("complexity", "complexity_id", isinstance(complexity, dict) and complexity.get("id")),
+        ) if not present
+    ]
+    if missing:
+        result["warning"] = (
+            f"Published without {' or '.join(label for label, _ in missing)}: any later "
+            "edit_recipe on it will fail until "
+            f"{' and '.join(arg for _, arg in missing)} {'is' if len(missing) == 1 else 'are'} "
+            "passed to edit_recipe."
+        )
+    return result
 
 
 # Statuses a user's own recipe can have. The "My recipes" list's default ("all")
 # section shows every status except trashed (mirroring the web app's status
 # switch); "approved" and "trash" are valid explicit filters but not in the
-# default set. Filter by "trash" to find deleted recipes to restore_recipe.
+# default set. "trash" returns only the count of trashed recipes, not the
+# recipes themselves.
 _MY_RECIPE_ALL_STATUSES = ["draft", "pending", "private-publish", "publish", "rejected"]
 _MY_RECIPE_VALID_STATUSES = {*_MY_RECIPE_ALL_STATUSES, "approved", "trash"}
 

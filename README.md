@@ -82,7 +82,7 @@ These are just natural-language prompts to your assistant — it picks the tools
 
 ## Requirements
 
-- **Python ≥ 3.10** (developed on 3.12)
+- **Python ≥ 3.11** (developed on 3.12)
 - [**uv**](https://github.com/astral-sh/uv) for dependency management
 - A real **Monsieur Cuisine / Lidl account** (login happens in a real browser)
 - A **Monsieur Cuisine Smart (MC3.0)** — the recipe-authoring features target

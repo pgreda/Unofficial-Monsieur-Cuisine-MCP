@@ -17,10 +17,10 @@ async def search_ingredients(
     Requires a saved login session (run `uv run monsieur-cuisine-mcp-login`
     once beforehand) - raises auth.NotLoggedInError if none is found.
 
-    The `systemIngredientId` values are what create_recipe needs for its
-    ingredients: the create API only accepts ingredients that map to a real
-    database ingredient (id >= 1), not free text. Ingredient names (and thus
-    the ids) are language-specific.
+    create_recipe accepts free-text ingredient names, so this is optional: a
+    `systemIngredientId` (id >= 1) passed as `system_ingredient_id` links an
+    ingredient to the database, and the server then stores the database name.
+    Ingredient names (and thus the ids) are language-specific.
     """
     qs = urllib.parse.urlencode({"q": query, "count": count})
     data = await _call_proxy_api(

@@ -74,11 +74,24 @@ async def _call_proxy_api(
 
 
 class MCRequestError(RuntimeError):
-    """A Monsieur Cuisine proxy-api request failed with an actionable reason."""
+    """A Monsieur Cuisine API request failed with an actionable reason.
+
+    `status` is the HTTP status and `api_code` the mc-api business code, when
+    known, so callers can translate specific failures without parsing text.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None, api_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.api_code = api_code
 
 
-def _api_error_message(response: "httpx.Response") -> str | None:
-    """Return the mc-api's own error message from a JSON body, if present.
+# mc-api business code for a recipe that exists but is not the caller's own.
+API_CODE_INSUFFICIENT_PERMISSION = 10003
+
+
+def _api_error(response: "httpx.Response") -> tuple[str | None, int | None]:
+    """Return the mc-api's own error message and code from a JSON body.
 
     The mc-api (Express backend) reports business errors as JSON like
     {"code":40008,"message":"Invalid category"} - even under HTTP 403. Surfacing
@@ -86,16 +99,29 @@ def _api_error_message(response: "httpx.Response") -> str | None:
     """
     ctype = response.headers.get("content-type", "")
     if "json" not in ctype.lower():
-        return None
+        return None, None
     try:
         body = response.json()
     except ValueError:
-        return None
+        return None, None
     if isinstance(body, dict) and body.get("message"):
         api_code = body.get("code")
         suffix = f" (code {api_code})" if api_code not in (None, 0) else ""
-        return f"{body['message']}{suffix}"
-    return None
+        return f"{body['message']}{suffix}", api_code
+    return None, None
+
+
+def _raise_for_public_status(response: "httpx.Response", context: str) -> None:
+    """Raise MCRequestError for a failed public mc-api call, keeping the API's
+    own message (e.g. "Invalid page value") instead of httpx's generic one."""
+    code = response.status_code
+    if code < 400:
+        return
+    api_message, api_code = _api_error(response)
+    raise MCRequestError(
+        f"{context} failed ({code}): {api_message or response.text[:300] or 'no details'}",
+        status=code, api_code=api_code,
+    )
 
 
 def _raise_for_mc_status(response: "httpx.Response", context: str) -> None:
@@ -109,20 +135,24 @@ def _raise_for_mc_status(response: "httpx.Response", context: str) -> None:
     code = response.status_code
     if code < 400:
         return
-    api_message = _api_error_message(response)
+    api_message, api_code = _api_error(response)
     if api_message:
-        raise MCRequestError(f"{context} failed ({code}): {api_message}")
+        raise MCRequestError(f"{context} failed ({code}): {api_message}", status=code, api_code=api_code)
     if code in (401, 403):
         raise MCRequestError(
             f"{context} was rejected ({code}) with no API message. This usually means "
             "the saved login session expired - run `uv run monsieur-cuisine-mcp-login` "
-            "again - or automated requests are being blocked; wait a bit and retry."
+            "again - or automated requests are being blocked; wait a bit and retry.",
+            status=code,
         )
     if code == 429:
-        raise MCRequestError(f"{context} was rate-limited (429). Wait a bit and retry, spacing calls out.")
+        raise MCRequestError(
+            f"{context} was rate-limited (429). Wait a bit and retry, spacing calls out.", status=code
+        )
     if code >= 500:
         raise MCRequestError(
             f"{context} hit a transient server/gateway error ({code}). Retry shortly. "
-            "Note: a create call may have still succeeded server-side, so check before recreating."
+            "Note: a create call may have still succeeded server-side, so check before recreating.",
+            status=code,
         )
-    raise MCRequestError(f"{context} failed ({code}): {response.text[:300]}")
+    raise MCRequestError(f"{context} failed ({code}): {response.text[:300]}", status=code)

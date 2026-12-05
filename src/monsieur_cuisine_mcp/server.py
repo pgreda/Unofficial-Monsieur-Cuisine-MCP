@@ -50,6 +50,12 @@ async def search_recipes(
     do not fetch that page directly. Instead, pass the result's `id` to the
     get_recipe tool, which returns the same data as clean JSON.
 
+    With a `query`, results are ordered by relevance first: `sort_field` /
+    `sort_direction` only order recipes of equal relevance, so the list as a
+    whole is not sorted. To get a list sorted by rating or date, filter
+    without a query. A page past the last one is an error, so stay
+    within `data.totalPage`.
+
     Args:
         query: Free-text search term (e.g. "chicken").
         device_type: Filter to a device; only "MC3.0" (Monsieur Cuisine Smart)
@@ -76,7 +82,8 @@ async def search_recipes(
         carbohydrate_max: Maximum carbohydrate per serving (g).
         fat_min: Minimum fat per serving (g).
         fat_max: Maximum fat per serving (g).
-        sort_field: Field to sort by, e.g. "lastUpdated", "rating", "popularity".
+        sort_field: Field to sort by: "lastUpdated", "rating" or "popularity"
+            (only a secondary order when `query` is set).
         sort_direction: "ASC" or "DESC".
         page: 1-based page number (20 results per page).
         language: Result language/locale, e.g. "pl-PL", "en-US".
@@ -115,7 +122,8 @@ async def list_recipe_filters(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
 
     Call this before search_recipes whenever you need to pass `categories`,
     `ingredient_categories` or `complexity`, since their valid identifiers
-    are specific to `language` and differ between locales.
+    are specific to `language` and differ between locales. The `deviceType`
+    group lists several devices, but search_recipes accepts only "MC3.0".
 
     Args:
         language: Locale to fetch filters for, e.g. "pl-PL", "en-US". Must
@@ -138,6 +146,10 @@ async def get_recipe(recipe_id: str, language: str = MC_API_DEFAULT_LANGUAGE) ->
     unpublished recipes (draft / private-publish) - those aren't served by the
     public API, so it falls back to the authenticated endpoint, which needs a
     saved login session. (Own recipes come back in a slightly different shape.)
+
+    Recipes exist per language: a recipe found under one `language` may not
+    exist in another, which surfaces as "not found in language ...". Use the
+    `language` the recipe was found in.
 
     The recipe's `translationId` (needed by the favourites and list tools) is
     `data.recipe.translationId`. Every step has its own `translationId` too -
@@ -208,6 +220,10 @@ async def list_my_recipes(
     bookmarked). Each entry's `id` is the numeric recipe id used by delete_recipe
     and get_recipe. Trashed/deleted recipes are never listed.
 
+    The list is scoped to `language`: a recipe written in another language
+    (e.g. an "en-US" recipe when listing "pl-PL") is not included. If a recipe
+    the user mentions is missing, list again with its language.
+
     Requires a saved login session: run `uv run monsieur-cuisine-mcp-login`
     once beforehand. If no session is saved, this tool raises an error telling
     the user to do that.
@@ -221,7 +237,8 @@ async def list_my_recipes(
         keyword: Optional free-text search over the user's own recipes.
         sort_field: Field to sort by (default "title").
         sort_direction: "ASC" or "DESC" (default "ASC").
-        language: Result language/locale, e.g. "pl-PL", "en-US".
+        language: Recipe language to list, e.g. "pl-PL", "en-US" - only
+            recipes in this language are returned.
     """
     return await recipes.list_my_recipes(
         status=status,
@@ -274,7 +291,8 @@ async def remove_favorite_recipe(translation_id: int, language: str = MC_API_DEF
     IMPORTANT: `translation_id` is the bookmark/recipe *translationId* field
     from a list_favorite_recipes result - NOT the numeric recipe `id` used by
     get_recipe/search_recipes. Always call list_favorite_recipes first to
-    look up the correct translationId for the recipe to remove.
+    look up the correct translationId for the recipe to remove. A recipe that
+    is not bookmarked raises an error (nothing is changed).
 
     Args:
         translation_id: The `translationId` of the favorite to remove, from
@@ -460,10 +478,10 @@ async def search_ingredients(
     """Search the Monsieur Cuisine ingredient database, returning matching
     ingredients with their `systemIngredientId`.
 
-    Use this to find the `system_ingredient_id` for an ingredient before
-    passing it to create_recipe, when you want to guarantee the exact database
-    ingredient rather than relying on create_recipe's automatic first-match
-    resolution of a plain name.
+    Optional: create_recipe accepts free-text ingredient names as they are.
+    Use this only to link an ingredient to the database by passing its id as
+    `system_ingredient_id`; the server then stores the database ingredient's
+    own name in place of the one you passed.
 
     Requires a saved login session: run `uv run monsieur-cuisine-mcp-login`
     once beforehand. If no session is saved, this tool raises an error telling
@@ -485,7 +503,9 @@ async def list_recipe_creation_options(language: str = MC_API_DEFAULT_LANGUAGE) 
 
     Call this before create_recipe whenever you need to set `complexity_id` or
     `category_ids`, since their valid ids are language-specific and differ
-    between locales.
+    between locales. Use each complexity level's `id` (its `level` field is not
+    meaningful). The device types are informational only: create_recipe always
+    targets the Monsieur Cuisine Smart (MC3.0).
 
     Requires a saved login session: run `uv run monsieur-cuisine-mcp-login`
     once beforehand. If no session is saved, this tool raises an error telling
@@ -514,7 +534,7 @@ async def create_recipe(
     fat: float | None = None,
     ingredients: list[dict] | None = None,
     ingredient_groups: list[dict] | None = None,
-    steps: list[dict] | None = None,
+    steps: list[dict | str] | None = None,
     image_path: str | None = None,
     image_ai_generated: bool | None = None,
     language: str = MC_API_DEFAULT_LANGUAGE,
@@ -559,7 +579,8 @@ async def create_recipe(
             the "name" is used verbatim (like typing a custom ingredient in the
             app without picking a suggestion), no database match required. Add
             an optional "system_ingredient_id" (a positive id from
-            search_ingredients) only to link a specific database ingredient.
+            search_ingredients) only to link a specific database ingredient;
+            the server then stores that ingredient's database name instead.
             Add "optional": true to mark an ingredient as optional. The
             default group is auto-named "General Ingredients" (a group needs a
             name to publish).
@@ -575,7 +596,9 @@ async def create_recipe(
             so when omitted a localized ordinal ("Krok 1"/"Step 1") is filled in
             automatically. A step with no "program" is a plain text instruction.
             To run an automatic device program, add "program" plus the params it
-            uses. All times are in SECONDS.
+            uses. All times are in SECONDS (a positive number). The MC Smart's
+            ranges are checked before anything is created: speed 1-10,
+            temperature_celsius 0-130 (0 = no heating).
 
             Full list of programs (Monsieur Cuisine smart) and their params:
               - "customized": temperature_celsius, speed, time_seconds,
@@ -601,8 +624,10 @@ async def create_recipe(
               {"text": "Wymieszaj recznie"}  # plain text step
         image_path: Optional path to a local dish photo (JPEG, PNG or WebP) to
             attach as the recipe's cover image. It is uploaded to the media
-            service and set as both the thumbnail and the details image. This is
-            the photo a draft needs before it can be published in the web app.
+            service and set as both the thumbnail and the details image. A
+            private publish works without a photo or `complexity_id`, but a
+            published recipe missing either cannot be edited until it is
+            added - set both here.
         image_ai_generated: True if the photo is AI-generated; the site then
             marks it with its own "AI" watermark (like the web app checkbox).
         language: Recipe language/locale, e.g. "pl-PL", "en-US".
@@ -636,7 +661,7 @@ async def edit_recipe(
     fat: float | None = None,
     ingredients: list[dict] | None = None,
     ingredient_groups: list[dict] | None = None,
-    steps: list[dict] | None = None,
+    steps: list[dict | str] | None = None,
     image_path: str | None = None,
     image_ai_generated: bool | None = None,
     language: str = MC_API_DEFAULT_LANGUAGE,
@@ -647,8 +672,12 @@ async def edit_recipe(
     This is the counterpart to create_recipe: it fetches the recipe and re-saves
     it as a whole (the update is a full replace), so any argument left unset
     keeps its current value. The recipe keeps its current status; a published
-    recipe is re-saved in place and must stay complete (the server rejects an
-    edit that would make it incomplete). Requires a saved login session
+    recipe is re-saved in place and must stay complete. In particular, a
+    published recipe must have a cover photo and a complexity: if either is
+    missing, every edit is rejected until `image_path` / `complexity_id` is
+    passed (in the same call is fine). An edit that would leave it with no
+    ingredients or no steps is rejected too. All of this is checked before
+    anything is written. Requires a saved login session
     (`uv run monsieur-cuisine-mcp-login`).
 
     Field meanings match create_recipe. IMPORTANT - collection fields REPLACE
@@ -681,7 +710,8 @@ async def edit_recipe(
             create_recipe, including per-step "title"/"program"/params).
         image_path: Local JPEG/PNG/WebP to set as the new cover photo.
         image_ai_generated: Mark the new or existing cover photo as AI-generated
-            (True) or not (False); omit to keep the current marking.
+            (True) or not (False). Omitted, the existing photo keeps its
+            marking, but a new `image_path` is stored as not AI-generated.
         language: Recipe language/locale, e.g. "pl-PL", "en-US".
     """
     return await recipes.edit_recipe(
@@ -710,7 +740,7 @@ async def delete_recipe(
     data is kept server-side and can be brought back with restore_recipe - but
     there is no hard-delete endpoint, so a trashed recipe stays in trash forever.
     Works for the user's own recipes in any status; it cannot delete recipes that
-    are not the user's own.
+    are not the user's own. A recipe that is already in trash raises an error.
 
     Because this changes the user's account, only call it for a recipe the user
     has clearly asked to delete, identified by its `recipe_id` (from
@@ -737,8 +767,9 @@ async def restore_recipe(
     delete_recipe only moves a recipe to "trash" and keeps its data, so this can
     undo it. The web app can't (it has no trash view), but the API allows it. The
     recipe comes back as a DRAFT no matter what it was before deletion, so if it
-    was published, re-publish it with publish_recipe afterwards. Find trashed
-    recipes to restore with list_my_recipes(status="trash").
+    was published, re-publish it with publish_recipe afterwards. Trashed
+    recipes cannot be listed (list_my_recipes does not return them), so the id
+    must come from the earlier delete_recipe result or from the user.
 
     Meaningful only on a trashed recipe: on an already-published recipe it fails
     (a live recipe can't be moved back to draft); on a draft it's a no-op.
@@ -773,9 +804,14 @@ async def publish_recipe(
         to the user's own account, no review.
 
     The recipe must be complete or the server refuses to publish (a clear "not
-    complete" error lists what is missing): cover photo, complexity, categories,
-    a serving size, at least one ingredient, and a non-empty title on every step
-    and ingredient group.
+    complete" error lists what is missing): a serving size, at least one
+    ingredient, and a non-empty title on every step and ingredient group.
+
+    A private publish does not enforce a cover photo or complexity, but a
+    published recipe missing either cannot be edited until it is added, so set
+    them first (edit_recipe with image_path / complexity_id). Publishing
+    without them adds a `warning` to the result; pass it on to the user.
+    Categories are optional.
 
     Also switches an already-published recipe between public and private. NOTE:
     a published recipe cannot be reverted to a draft (the platform forbids it) -

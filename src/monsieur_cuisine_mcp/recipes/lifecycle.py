@@ -170,14 +170,15 @@ async def publish_recipe(
     between public and private (pending <-> private-publish are both allowed).
 
     The recipe must be complete or the server refuses to publish it (a clear
-    "not complete" error is raised listing what is missing): it needs
-    complexity, categories, a serving size, at least one ingredient, and a
-    non-empty title on every step and ingredient group. Build the draft with
-    create_recipe first, then publish it here.
+    "not complete" error is raised listing what is missing): it needs a serving
+    size, at least one ingredient, and a non-empty title on every step and
+    ingredient group. Build the draft with create_recipe first, then publish it
+    here.
 
-    A cover photo is not enforced for a private publish, but a published recipe
-    without one cannot be edited afterwards until a photo is added (edit_recipe
-    with image_path). The result then carries a `warning` saying so.
+    A private publish does not enforce a cover photo or complexity, but a
+    published recipe without either cannot be edited afterwards until it is
+    added (edit_recipe with image_path / complexity_id). The result then
+    carries a `warning` saying so. Categories are optional throughout.
 
     NOTE: a published recipe cannot be turned back into a draft - the platform
     forbids it (there is no "unpublish to draft"). To take a recipe down, either
@@ -192,10 +193,21 @@ async def publish_recipe(
         "visibility": "private" if private else "public",
         "in_review": not private,
     }
-    if not (recipe.get("thumbnail") or recipe.get("detailsImage")):
+    # A private publish does not enforce these, but every later edit of the
+    # published recipe fails until they are added (see edit_recipe).
+    complexity = recipe.get("complexity")
+    missing = [
+        (label, arg) for label, arg, present in (
+            ("cover photo", "image_path", recipe.get("detailsImage")),
+            ("complexity", "complexity_id", isinstance(complexity, dict) and complexity.get("id")),
+        ) if not present
+    ]
+    if missing:
         result["warning"] = (
-            "Published without a cover photo: any later edit_recipe on it will fail "
-            "until a photo is added with edit_recipe(image_path=...)."
+            f"Published without {' or '.join(label for label, _ in missing)}: any later "
+            "edit_recipe on it will fail until "
+            f"{' and '.join(arg for _, arg in missing)} {'is' if len(missing) == 1 else 'are'} "
+            "passed to edit_recipe."
         )
     return result
 

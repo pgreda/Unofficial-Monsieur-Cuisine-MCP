@@ -28,6 +28,19 @@ logger = logging.getLogger(__name__)
 # Statuses of a live recipe, which the server re-validates on every edit.
 _PUBLISHED_STATUSES = ("private-publish", "publish")
 
+# Fields a private publish does NOT require but every later edit of the
+# published recipe does: (label, PUT payload key, edit_recipe argument that
+# supplies it). Without one, each edit fails until it is passed.
+_REQUIRED_TO_EDIT_PUBLISHED = (
+    ("cover photo", "detailsImage", "image_path"),
+    ("complexity", "complexityId", "complexity_id"),
+)
+
+
+def _missing_to_edit_published(payload: dict) -> list[tuple[str, str]]:
+    """(label, argument) for each field a published recipe lacks in `payload`."""
+    return [(label, arg) for label, key, arg in _REQUIRED_TO_EDIT_PUBLISHED if not payload.get(key)]
+
 
 async def get_recipe_creation_options(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
     """Fetch the valid option identifiers for creating a recipe in a given
@@ -129,8 +142,9 @@ async def create_recipe(
 
     Pass `image_path` (a local JPEG/PNG/WebP file) to attach a dish photo. It is
     uploaded to the recipe media service and set as both the recipe thumbnail and
-    the details image, exactly like adding a cover photo in the web app. This is
-    the photo a draft needs before it can be published.
+    the details image, exactly like adding a cover photo in the web app. A
+    private publish works without a photo or complexity, but a published recipe
+    missing either cannot be edited until it is added, so set both here.
 
     `complexity_id` and `category_ids` are language-specific; fetch valid values
     via get_recipe_creation_options(language) using the same language first.
@@ -314,17 +328,23 @@ async def edit_recipe(
         payload["nutrients"] = _merge_nutrients(
             payload.get("nutrients"), calories, protein, carbohydrate, fat
         )
-    # The server accepts a private publish without a cover photo, but then
-    # rejects every later edit of the published recipe until one is added
-    # ("detailsImage must be a non-empty object"). Say so before any write.
+    # The server accepts a private publish without a cover photo or complexity,
+    # but then rejects every later edit of the published recipe until they are
+    # added, with messages like "complexityId must not be greater than
+    # 9007199254740991". Say what is missing before any write.
     published = recipe.get("status") in _PUBLISHED_STATUSES
-    has_photo = bool(payload.get("thumbnail") or payload.get("detailsImage"))
-    if published and not has_photo and not image_path:
-        raise ValueError(
-            f"Recipe {recipe_id} is published ({recipe.get('status')}) but has no cover "
-            "photo, and the server rejects any edit of a published recipe without one. "
-            "Pass image_path in this same edit to add a photo - nothing was changed."
-        )
+    if published:
+        missing = [
+            (label, arg) for label, arg in _missing_to_edit_published(payload)
+            if not (arg == "image_path" and image_path)
+        ]
+        if missing:
+            raise ValueError(
+                f"Recipe {recipe_id} is published ({recipe.get('status')}) but has no "
+                f"{' or '.join(label for label, _ in missing)}, and the server rejects any "
+                f"edit of a published recipe without {'it' if len(missing) == 1 else 'them'}. Pass "
+                f"{' and '.join(arg for _, arg in missing)} in this same edit - nothing was changed."
+            )
 
     # Serving-level edits operate on the default (first) serving size.
     serving_changed = any(
@@ -351,13 +371,20 @@ async def edit_recipe(
         payload["servingSizes"] = servings
 
     if published and serving_changed:
-        # The server does NOT reject this one: it would save a published recipe
-        # with no ingredients at all.
-        groups = payload["servingSizes"][0].get("ingredientGroups") or []
-        if not any(group.get("ingredients") for group in groups):
+        # The server does NOT reject these: it would save a published recipe
+        # with no ingredients or no steps at all.
+        serving = payload["servingSizes"][0]
+        groups = serving.get("ingredientGroups") or []
+        emptied = [
+            name for name, empty in (
+                ("ingredients", not any(group.get("ingredients") for group in groups)),
+                ("steps", steps is not None and not serving.get("steps")),
+            ) if empty
+        ]
+        if emptied:
             raise ValueError(
                 f"Recipe {recipe_id} is published; the edit would leave it with no "
-                "ingredients - nothing was changed."
+                f"{' and no '.join(emptied)} - nothing was changed."
             )
 
     # Uploaded last, so an invalid edit above does not leave an orphan photo.

@@ -50,9 +50,10 @@ async def search_recipes(
     do not fetch that page directly. Instead, pass the result's `id` to the
     get_recipe tool, which returns the same data as clean JSON.
 
-    With a `query`, results come back in relevance order and `sort_field` /
-    `sort_direction` are ignored by the server; to sort by rating or date,
-    filter without a query. A page past the last one is an error, so stay
+    With a `query`, results are ordered by relevance first: `sort_field` /
+    `sort_direction` only order recipes of equal relevance, so the list as a
+    whole is not sorted. To get a list sorted by rating or date, filter
+    without a query. A page past the last one is an error, so stay
     within `data.totalPage`.
 
     Args:
@@ -82,7 +83,7 @@ async def search_recipes(
         fat_min: Minimum fat per serving (g).
         fat_max: Maximum fat per serving (g).
         sort_field: Field to sort by: "lastUpdated", "rating" or "popularity"
-            (ignored when `query` is set).
+            (only a secondary order when `query` is set).
         sort_direction: "ASC" or "DESC".
         page: 1-based page number (20 results per page).
         language: Result language/locale, e.g. "pl-PL", "en-US".
@@ -624,8 +625,9 @@ async def create_recipe(
         image_path: Optional path to a local dish photo (JPEG, PNG or WebP) to
             attach as the recipe's cover image. It is uploaded to the media
             service and set as both the thumbnail and the details image. A
-            private publish works without one, but a published recipe without a
-            photo cannot be edited until one is added - attach it here.
+            private publish works without a photo or `complexity_id`, but a
+            published recipe missing either cannot be edited until it is
+            added - set both here.
         image_ai_generated: True if the photo is AI-generated; the site then
             marks it with its own "AI" watermark (like the web app checkbox).
         language: Recipe language/locale, e.g. "pl-PL", "en-US".
@@ -671,10 +673,11 @@ async def edit_recipe(
     it as a whole (the update is a full replace), so any argument left unset
     keeps its current value. The recipe keeps its current status; a published
     recipe is re-saved in place and must stay complete. In particular, a
-    published recipe must have a cover photo and at least one ingredient: if it
-    has no photo, every edit is rejected until `image_path` is passed (in the
-    same call is fine), and an edit removing all ingredients is rejected. Both
-    are checked before anything is written. Requires a saved login session
+    published recipe must have a cover photo and a complexity: if either is
+    missing, every edit is rejected until `image_path` / `complexity_id` is
+    passed (in the same call is fine). An edit that would leave it with no
+    ingredients or no steps is rejected too. All of this is checked before
+    anything is written. Requires a saved login session
     (`uv run monsieur-cuisine-mcp-login`).
 
     Field meanings match create_recipe. IMPORTANT - collection fields REPLACE
@@ -801,14 +804,14 @@ async def publish_recipe(
         to the user's own account, no review.
 
     The recipe must be complete or the server refuses to publish (a clear "not
-    complete" error lists what is missing): complexity, categories, a serving
-    size, at least one ingredient, and a non-empty title on every step and
-    ingredient group.
+    complete" error lists what is missing): a serving size, at least one
+    ingredient, and a non-empty title on every step and ingredient group.
 
-    A cover photo is not enforced for a private publish, but a published recipe
-    without one cannot be edited until a photo is added, so attach one first
-    (edit_recipe with image_path). Publishing without a photo adds a `warning`
-    to the result; pass it on to the user.
+    A private publish does not enforce a cover photo or complexity, but a
+    published recipe missing either cannot be edited until it is added, so set
+    them first (edit_recipe with image_path / complexity_id). Publishing
+    without them adds a `warning` to the result; pass it on to the user.
+    Categories are optional.
 
     Also switches an already-published recipe between public and private. NOTE:
     a published recipe cannot be reverted to a draft (the platform forbids it) -

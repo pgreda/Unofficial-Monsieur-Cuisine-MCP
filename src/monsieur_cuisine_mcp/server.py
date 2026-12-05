@@ -139,6 +139,10 @@ async def get_recipe(recipe_id: str, language: str = MC_API_DEFAULT_LANGUAGE) ->
     public API, so it falls back to the authenticated endpoint, which needs a
     saved login session. (Own recipes come back in a slightly different shape.)
 
+    The recipe's `translationId` (needed by the favourites and list tools) is
+    `data.recipe.translationId`. Every step has its own `translationId` too -
+    never use a step's.
+
     Args:
         recipe_id: Numeric recipe id, from the `id` field of a search_recipes
             or list_my_recipes result (not the URL slug).
@@ -163,7 +167,13 @@ async def list_favorite_recipes(
     saved, this tool raises an error telling the user to do that.
 
     Each result's top-level `translationId` field is what remove_favorite_recipe
-    expects - not the nested recipe's `id` field.
+    and the list tools expect - not the nested recipe's `id` field. Each
+    result's `listInfo` names every list the recipe is in (`listId` 0 is the
+    implicit `default` list). To work with the user's own lists of favourites,
+    use list_custom_lists / list_recipes_in_list.
+
+    Every result carries the full recipe with all its steps, so keep
+    `page_size` small when only names are needed.
 
     Args:
         page: 1-based page number.
@@ -235,7 +245,11 @@ async def add_favorite_recipe(translation_id: int, language: str = MC_API_DEFAUL
     IMPORTANT: `translation_id` is the recipe's *translationId* field from a
     search_recipes/get_recipe result - NOT the numeric recipe `id` used by
     those same tools. Always call search_recipes or get_recipe first to look
-    up the correct translationId for the recipe to add.
+    up the correct translationId for the recipe to add. In get_recipe it is
+    `data.recipe.translationId`, not the `translationId` of a step.
+
+    To bookmark a recipe straight into one of the user's lists, use
+    add_recipes_to_list instead (it bookmarks the recipe as well).
 
     Args:
         translation_id: The `translationId` of the recipe to add, from a
@@ -248,6 +262,10 @@ async def add_favorite_recipe(translation_id: int, language: str = MC_API_DEFAUL
 @mcp.tool
 async def remove_favorite_recipe(translation_id: int, language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
     """Remove a recipe from the logged-in user's favorites (bookmarks).
+
+    This un-bookmarks the recipe entirely: it also disappears from EVERY one of
+    the user's lists. To take a recipe out of just one list and keep it
+    bookmarked, use remove_recipes_from_list with that list's id instead.
 
     Requires a saved login session: run `uv run monsieur-cuisine-mcp-login`
     once beforehand to log in manually in a browser window. If no session is
@@ -274,7 +292,8 @@ async def list_custom_lists(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
     `customFavoritesLists` holds the implicit `default` list (id 0, every
     bookmarked recipe) first, then the user's lists with their `recipeCount`
     and cover photos. Pass a list's `id` to list_recipes_in_list or
-    add_recipes_to_list.
+    add_recipes_to_list. Names need not be unique: if two lists share the
+    user's name, ask which one is meant rather than guessing.
 
     Requires a saved login session: run `uv run monsieur-cuisine-mcp-login`
     once beforehand. If no session is saved, this tool raises an error telling
@@ -291,7 +310,12 @@ async def create_custom_list(name: str, language: str = MC_API_DEFAULT_LANGUAGE)
     """Create a favourite list.
 
     The name is trimmed and must be at most 50 characters; an account can have
-    at most 50 lists. Returns the refreshed list collection.
+    at most 50 lists. Names need not be unique - the site accepts a second list
+    with the same name - so check list_custom_lists first if a duplicate would
+    be unwanted.
+
+    Returns the refreshed list collection plus `createdList`, the new list;
+    use `createdList.id` for follow-up calls rather than looking it up by name.
 
     Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
 
@@ -340,10 +364,14 @@ async def add_recipes_to_list(
     """Add one or more recipes to a favourite list.
 
     `translation_ids` are the recipes' `translationId` field from a
-    search_recipes/get_recipe result - NOT the numeric `id` those tools use.
-    Like the web app, a recipe added to a list is also kept in the default
-    list, so lists are always subsets of the favourites. Adding a recipe that
-    is already in the list is harmless.
+    search_recipes/list_favorite_recipes result, or `data.recipe.translationId`
+    from get_recipe - NOT the numeric `id`, and never a step's `translationId`.
+    The recipes do not need to be bookmarked first: like the web app, adding a
+    recipe to a list also bookmarks it (puts it in the default list), so lists
+    are always subsets of the favourites. Adding a recipe that is already in
+    the list is harmless.
+
+    An unknown `list_id` raises an error before anything is changed.
 
     Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
 
@@ -361,16 +389,21 @@ async def add_recipes_to_list(
 async def remove_recipes_from_list(
     list_id: int, translation_ids: list[int], language: str = MC_API_DEFAULT_LANGUAGE
 ) -> dict:
-    """Remove one or more recipes from a favourite list, keeping them bookmarked.
+    """Remove one or more recipes from a favourite list.
 
-    Only the (recipe, list) pair is removed: the recipes stay in the default
-    list. To un-bookmark a recipe entirely, use remove_favorite_recipe.
+    For a user-created list (id other than 0) only that (recipe, list) pair is
+    removed: the recipes stay bookmarked and stay in their other lists.
+    list_id 0 (the default list) is different: it un-bookmarks the recipes
+    entirely and removes them from every list, like remove_favorite_recipe.
+
+    An unknown `list_id`, or a recipe that is not in the list, raises an error
+    and nothing is removed.
 
     Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
 
     Args:
-        list_id: The list's `id`, from list_custom_lists (0 targets the
-            default list, i.e. the same as remove_favorite_recipe).
+        list_id: The list's `id`, from list_custom_lists. 0 un-bookmarks the
+            recipes everywhere - use it only when that is what the user wants.
         translation_ids: One or more recipe `translationId`s.
         language: Locale for the response, e.g. "pl-PL", "en-US".
     """
@@ -383,7 +416,7 @@ async def remove_recipes_from_list(
 async def list_recipes_in_list(
     list_id: int,
     page: int = 1,
-    page_size: int = 20,
+    page_size: int = 12,
     sort_field: str = "date",
     sort_direction: str = "DESC",
     language: str = MC_API_DEFAULT_LANGUAGE,
@@ -392,14 +425,18 @@ async def list_recipes_in_list(
 
     The default list (id 0) works too and is the same view as
     list_favorite_recipes. Each result's top-level `translationId` is what
-    remove_recipes_from_list expects.
+    remove_recipes_from_list expects, and its `listInfo` names every list the
+    recipe is in. Page through with `page` up to `data.totalPage`.
+
+    Every result carries the full recipe with all its steps, so keep
+    `page_size` small when only names are needed.
 
     Requires a saved login session (`uv run monsieur-cuisine-mcp-login`).
 
     Args:
         list_id: The list's `id`, from list_custom_lists.
         page: 1-based page number.
-        page_size: Number of recipes per page.
+        page_size: Number of recipes per page (default 12).
         sort_field: Field to sort by, e.g. "date", "rating".
         sort_direction: "ASC" or "DESC".
         language: Locale for the response, e.g. "pl-PL", "en-US".

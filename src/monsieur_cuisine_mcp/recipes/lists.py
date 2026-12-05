@@ -36,6 +36,30 @@ def _lists_from(data: dict) -> list[dict]:
     return (data.get("data") or {}).get("customFavoritesLists") or []
 
 
+async def _require_list(list_id: int, language: str) -> dict:
+    """Return the account's list with this id, or raise ValueError.
+
+    The bookmark endpoints accept an unknown listId and still report success
+    (a POST then only bookmarks the recipe, a PUT does nothing), so a wrong id
+    would otherwise look like it worked.
+    """
+    current = {item.get("id"): item for item in _lists_from(await list_custom_lists(language))}
+    if list_id not in current:
+        raise ValueError(f"No list with id {list_id}; call list_custom_lists for the valid ids.")
+    return current[list_id]
+
+
+async def _list_member_ids(list_id: int, language: str) -> set[int]:
+    """The translationIds of every recipe in a list, across all pages."""
+    ids, page = set(), 1
+    while True:
+        data = (await list_recipes_in_list(list_id, page=page, page_size=50, language=language)).get("data") or {}
+        ids |= {item.get("translationId") for item in data.get("bookmarks") or []}
+        if page >= (data.get("totalPage") or 1):
+            return ids
+        page += 1
+
+
 async def list_custom_lists(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
     """List every custom list of the logged-in user.
 
@@ -49,11 +73,13 @@ async def list_custom_lists(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
 
 
 async def create_custom_list(name: str, language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
-    """Create a custom list and return the refreshed list collection.
+    """Create a custom list and return the refreshed list collection, with the
+    new list added as ``createdList``.
 
     ``name`` is trimmed and must be 1-50 characters (the site's own limit);
     the server also refuses more than 50 lists per account, so that case is
-    reported clearly before the call.
+    reported clearly before the call. Names need not be unique, which is why
+    the new list is returned by id rather than left to be found by name.
     """
     new_name = (name or "").strip()
     if not new_name:
@@ -76,6 +102,10 @@ async def create_custom_list(name: str, language: str = MC_API_DEFAULT_LANGUAGE)
         language=language,
         payload=[{"name": new_name, "seqNo": seq_no}],
     )
+    before_ids = {item.get("id") for item in lists}
+    new = [item for item in _lists_from(data) if item.get("id") not in before_ids]
+    if new:
+        data["createdList"] = max(new, key=lambda item: item.get("id") or 0)
     logger.debug("Created custom list %r (seqNo=%s)", new_name, seq_no)
     return data
 
@@ -95,10 +125,7 @@ async def rename_custom_list(
     if len(new_name) > MAX_LIST_NAME_LENGTH:
         raise ValueError(f"A list name can be at most {MAX_LIST_NAME_LENGTH} characters.")
 
-    current = {item.get("id"): item for item in _lists_from(await list_custom_lists(language))}
-    if list_id not in current:
-        raise ValueError(f"No list with id {list_id}.")
-    item = current[list_id]
+    item = await _require_list(list_id, language)
     data = await _call_proxy_api(
         "api/v1/bookmarks/customList",
         method="PUT",
@@ -147,6 +174,7 @@ async def add_recipes_to_list(
     ids = [int(item) for item in translation_ids]
     if not ids:
         raise ValueError("At least one translationId is required.")
+    await _require_list(list_id, language)
 
     items = [{"translationId": item} for item in ids]
     items += [{"translationId": item, "listId": list_id} for item in ids]
@@ -163,15 +191,26 @@ async def add_recipes_to_list(
 async def remove_recipes_from_list(
     list_id: int, translation_ids: list[int], language: str = MC_API_DEFAULT_LANGUAGE
 ) -> dict:
-    """Remove one or more recipes from a custom list, keeping them bookmarked.
+    """Remove one or more recipes from a list.
 
-    Only the (recipe, list) pair is removed; the recipe stays in the default
-    list. Pass the default list id to un-bookmark the recipes entirely, which
-    is what ``remove_favorite_recipe`` does.
+    For a custom list only the (recipe, list) pair is removed; the recipe stays
+    bookmarked and in its other lists. Pass the default list id to un-bookmark
+    the recipes entirely, which is what ``remove_favorite_recipe`` does.
+
+    The server reports success even for an unknown list or a recipe that is not
+    in it, so both are checked first and nothing is removed if either is wrong.
     """
     ids = [int(item) for item in translation_ids]
     if not ids:
         raise ValueError("At least one translationId is required.")
+    if list_id != DEFAULT_LIST_ID:
+        await _require_list(list_id, language)
+    missing = sorted(set(ids) - await _list_member_ids(list_id, language))
+    if missing:
+        raise ValueError(
+            f"Not in list {list_id}: translationId(s) {missing}; nothing was removed. "
+            "list_recipes_in_list shows what the list holds."
+        )
 
     if list_id == DEFAULT_LIST_ID:
         # Same as remove_favorite_recipe: drop the whole bookmark.
@@ -193,7 +232,7 @@ async def remove_recipes_from_list(
 async def list_recipes_in_list(
     list_id: int,
     page: int = 1,
-    page_size: int = 20,
+    page_size: int = 12,
     sort_field: str = "date",
     sort_direction: str = "DESC",
     language: str = MC_API_DEFAULT_LANGUAGE,

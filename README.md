@@ -72,6 +72,10 @@ These are just natural-language prompts to your assistant — it picks the tools
 > "Create a draft for oatmeal with berries, attach `~/photos/oatmeal.jpg` as the
 > cover, fill in nutrients and steps, then publish it privately."
 
+**🗂️ Sort your favourites into lists.**
+> "Create a list called 'Cena veloce' and put in it every recipe I've bookmarked
+> that takes under 30 minutes."
+
 **🧹 Tidy up.**
 > "List all my recipes, publish the two soup drafts privately, and delete the
 > empty test ones."
@@ -142,7 +146,7 @@ Verbose logs: set `MC_LOG_LEVEL=DEBUG` or pass `--debug` to either command.
 
 ## Tools
 
-Fourteen tools, grouped by what they touch.
+Twenty-one tools, grouped by what they touch.
 
 ### Discover & read — public, no login needed
 
@@ -161,6 +165,19 @@ Fourteen tools, grouped by what they touch.
 | `add_favorite_recipe` / `remove_favorite_recipe` | Bookmark or un-bookmark a recipe. |
 | `search_ingredients` | Search the ingredient database (returns the ingredient ids used to link steps to real ingredients). |
 
+### Favourite lists — login required
+
+The web app groups bookmarks into user-created lists ("My favourites" → lists). A
+bookmark is stored per recipe **and** list, so one recipe can sit in several lists
+without being duplicated; `list_id 0` is the implicit `default` list of everything.
+
+| Tool | What it does |
+| --- | --- |
+| `list_custom_lists` | Your lists, with `recipeCount` and cover photos (id 0 is `default`). |
+| `create_custom_list` / `rename_custom_list` / `delete_custom_list` | Manage lists (max 50 lists, 50 characters per name). Deleting a list keeps its recipes bookmarked. |
+| `add_recipes_to_list` / `remove_recipes_from_list` | Put recipes in a list, or take them out of it, in bulk. |
+| `list_recipes_in_list` | The recipes inside one list, with full details. |
+
 ### Author recipes — login required
 
 | Tool | What it does |
@@ -177,16 +194,16 @@ Fourteen tools, grouped by what they touch.
 - **Public API** (`mc-api.tecpal.com`) — search, filters, and public recipe
   details. No auth.
 - **Session proxy** (`/proxy-api`) — everything tied to your account (favorites,
-  your own recipes, create/edit/publish/delete), authenticated with the browser
-  cookies from the manual login.
+  favourite lists, your own recipes, create/edit/publish/delete), authenticated
+  with the browser cookies from the manual login.
 - **WordPress admin-ajax** — the recipe-creation "guide" (valid categories,
   units, devices).
 
 The code lives in a small package split by concern: `client` (the authenticated
-proxy call + error handling), `search`, `favorites`, `ingredients`, `nutrients`,
-`media` (cover-photo upload), `payloads` (recipe read→write mapping), `devices`
-(the device-program catalog and step builder), `lifecycle` (status changes +
-listing), and `authoring` (create/edit).
+proxy call + error handling), `search`, `favorites`, `lists` (custom favourite
+lists), `ingredients`, `nutrients`, `media` (cover-photo upload), `payloads`
+(recipe read→write mapping), `devices` (the device-program catalog and step
+builder), `lifecycle` (status changes + listing), and `authoring` (create/edit).
 
 ## Good to know / limitations
 

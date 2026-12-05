@@ -53,7 +53,7 @@ async def _list_member_ids(list_id: int, language: str) -> set[int]:
     """The translationIds of every recipe in a list, across all pages."""
     ids, page = set(), 1
     while True:
-        data = (await list_recipes_in_list(list_id, page=page, page_size=50, language=language)).get("data") or {}
+        data = (await _list_page(list_id, page, 50, "date", "DESC", language)).get("data") or {}
         ids |= {item.get("translationId") for item in data.get("bookmarks") or []}
         if page >= (data.get("totalPage") or 1):
             return ids
@@ -145,10 +145,13 @@ async def delete_custom_list(list_id: int, language: str = MC_API_DEFAULT_LANGUA
     """Delete a custom list.
 
     The recipes are not un-bookmarked: they stay in the default list, exactly
-    as the web app's confirmation dialog says.
+    as the web app's confirmation dialog says. An id that is not one of the
+    account's lists raises ValueError (the server reports success for a list
+    that was already deleted).
     """
     if list_id == DEFAULT_LIST_ID:
         raise ValueError("The default list cannot be deleted.")
+    await _require_list(list_id, language)
     data = await _call_proxy_api(
         "api/v1/bookmarks/customList",
         method="DELETE",
@@ -240,8 +243,18 @@ async def list_recipes_in_list(
     """List the recipes inside one list, with full recipe details.
 
     Works for the default list too (``list_id 0``), where it is the same view
-    as ``list_favorite_recipes``.
+    as ``list_favorite_recipes``. An unknown list id raises ValueError rather
+    than looking like an empty list.
     """
+    if list_id != DEFAULT_LIST_ID:
+        await _require_list(list_id, language)
+    return await _list_page(list_id, page, page_size, sort_field, sort_direction, language)
+
+
+async def _list_page(
+    list_id: int, page: int, page_size: int, sort_field: str, sort_direction: str, language: str
+) -> dict:
+    """One page of a list's recipes, without checking the list exists."""
     endpoint = (
         f"api/v2/bookmarks/recipe/details/page/{page}/size/{page_size}"
         f"?filters[listId]={list_id}"

@@ -348,7 +348,8 @@ async def delete_custom_list(list_id: int, language: str = MC_API_DEFAULT_LANGUA
 
     The recipes are NOT un-bookmarked: they stay in the default list, as the
     web app's own confirmation dialog states. The default list (id 0) cannot be
-    deleted. This cannot be undone. Requires a saved login session.
+    deleted, and an unknown or already-deleted id raises an error. This cannot
+    be undone. Requires a saved login session.
 
     Args:
         list_id: The list's `id`, from list_custom_lists.
@@ -426,7 +427,8 @@ async def list_recipes_in_list(
     The default list (id 0) works too and is the same view as
     list_favorite_recipes. Each result's top-level `translationId` is what
     remove_recipes_from_list expects, and its `listInfo` names every list the
-    recipe is in. Page through with `page` up to `data.totalPage`.
+    recipe is in. Page through with `page` up to `data.totalPage`. An unknown
+    `list_id` raises an error instead of returning an empty list.
 
     Every result carries the full recipe with all its steps, so keep
     `page_size` small when only names are needed.

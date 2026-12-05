@@ -13,7 +13,8 @@ account:
 * ``api/v1/bookmarks/customList`` - GET lists, POST create, PUT rename,
   DELETE delete.
 * ``api/v2/bookmarks/recipe`` - POST adds a (recipe, list) bookmark, PUT with
-  ``forceDelete`` removes exactly that pair.
+  ``isActive: false`` removes exactly that pair; adding ``forceDelete``
+  un-bookmarks the recipe entirely, from every list.
 * ``api/v2/bookmarks/recipe/details/page/{p}/size/{s}?filters[listId]=N`` -
   the recipes inside one list.
 """
@@ -172,14 +173,18 @@ async def remove_recipes_from_list(
     if not ids:
         raise ValueError("At least one translationId is required.")
 
+    if list_id == DEFAULT_LIST_ID:
+        # Same as remove_favorite_recipe: drop the whole bookmark.
+        items = [{"translationId": item, "isActive": False, "forceDelete": True} for item in ids]
+    else:
+        # No forceDelete here: with it the server deletes the whole bookmark,
+        # un-bookmarking the recipe and dropping it from every other list too.
+        items = [{"translationId": item, "listId": list_id, "isActive": False} for item in ids]
     data = await _call_proxy_api(
         "api/v2/bookmarks/recipe",
         method="PUT",
         language=language,
-        payload={"bookmarkItem": [
-            {"translationId": item, "listId": list_id, "isActive": False, "forceDelete": True}
-            for item in ids
-        ]},
+        payload={"bookmarkItem": items},
     )
     logger.debug("Removed %d recipe(s) from custom list %s", len(ids), list_id)
     return data

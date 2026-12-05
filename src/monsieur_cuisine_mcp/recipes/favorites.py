@@ -47,6 +47,17 @@ async def list_favorite_recipes(
     return data
 
 
+async def _bookmarked_ids(language: str) -> set[int]:
+    """The translationIds of every bookmarked recipe, across all pages."""
+    ids, page = set(), 1
+    while True:
+        data = (await list_favorite_recipes(page=page, page_size=50, language=language)).get("data") or {}
+        ids |= {item.get("translationId") for item in data.get("bookmarks") or []}
+        if page >= (data.get("totalPage") or 1):
+            return ids
+        page += 1
+
+
 async def add_favorite_recipe(translation_id: int, language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
     """Add a recipe to the logged-in user's favorites (bookmarks).
 
@@ -74,6 +85,13 @@ async def remove_favorite_recipe(translation_id: int, language: str = MC_API_DEF
     `translationId` field) - this is NOT the same as the numeric recipe `id`
     used by get_recipe/search_recipes.
     """
+    # The server reports success for a recipe that is not bookmarked, so check
+    # first rather than telling the caller something was removed.
+    if translation_id not in await _bookmarked_ids(language):
+        raise ValueError(
+            f"translationId {translation_id} is not in your favorites - nothing was removed. "
+            "list_favorite_recipes shows the bookmarked translationIds."
+        )
     payload = {"bookmarkItem": [{"translationId": translation_id, "isActive": False, "forceDelete": True}]}
     data = await _call_proxy_api("api/v2/bookmarks/recipe", method="PUT", language=language, payload=payload)
     logger.debug("Removed favorite recipe translationId=%s: %s", translation_id, data.get("message"))

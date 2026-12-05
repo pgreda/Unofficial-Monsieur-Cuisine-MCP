@@ -7,7 +7,6 @@ set, the logic that turns a caller's step dict into the API `mode`/
 import re
 from collections.abc import Sequence
 
-
 # The recipe-creation API identifies the device by a numeric deviceTypeId; 13 is
 # the Monsieur Cuisine Smart (MC3.0), the only device this server supports.
 MC_SMART_DEVICE_ID = 13
@@ -63,6 +62,23 @@ EGG_COOK_MINUTES = {
 }
 PRECLEANING_DEFAULT_SECONDS = 60
 
+# Value ranges of the MC Smart. The API stores out-of-range values without
+# complaint (speed 99 was accepted), so they are checked here instead. Matches
+# what official recipes use: speeds 1-10, temperatures 0 (no heat) to 130 C.
+SPEED_RANGE = (1, 10)
+TEMPERATURE_RANGE_CELSIUS = (0, 130)
+
+
+def _check_range(name: str, value, bounds: tuple[int, int]) -> None:
+    low, high = bounds
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not low <= value <= high:
+        raise ValueError(f"{name} must be a number from {low} to {high}, got {value!r}")
+
+
+def _check_time(value) -> None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"time_seconds must be a positive number of seconds, got {value!r}")
+
 
 def _egg_texture(value: str) -> str:
     """Normalize an egg-texture value to the backend snake_case enum.
@@ -117,6 +133,8 @@ def _build_step_mode(step: dict) -> dict | None:
                 raise ValueError(
                     f"Each ramp_steps entry needs 'speed' and 'time_seconds', got {level!r}"
                 )
+            _check_range("ramp speed", level["speed"], SPEED_RANGE)
+            _check_time(level["time_seconds"])
         settings = [
             {"order": order, "speed": int(level["speed"]), "time": int(level["time_seconds"]),
              "temperature": 0}
@@ -140,6 +158,13 @@ def _build_step_mode(step: dict) -> dict | None:
         mode_setting = {"duration": duration}
         if time_seconds is None:
             time_seconds = PRECLEANING_DEFAULT_SECONDS
+
+    if time_seconds is not None:
+        _check_time(time_seconds)
+    if step.get("speed") is not None:
+        _check_range("speed", step["speed"], SPEED_RANGE)
+    if step.get("temperature_celsius") is not None:
+        _check_range("temperature_celsius", step["temperature_celsius"], TEMPERATURE_RANGE_CELSIUS)
 
     setting: dict = {"order": 0}
     if time_seconds is not None:

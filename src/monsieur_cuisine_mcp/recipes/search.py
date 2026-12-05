@@ -14,7 +14,12 @@ from ..config import (
     MC_API_DEFAULT_LANGUAGE,
     MC_API_REQUEST_TIMEOUT_SECONDS,
 )
-from .client import MCRequestError, _call_proxy_api
+from .client import (
+    API_CODE_INSUFFICIENT_PERMISSION,
+    MCRequestError,
+    _call_proxy_api,
+    _raise_for_public_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +137,8 @@ async def search_recipes(
     "extra" set of filters the web UI unlocks separately, discovered by
     inspecting live search requests rather than the filters endpoint.
     """
+    if page < 1:
+        raise ValueError(f"page is 1-based, got {page}")
     if device_type is not None and device_type not in VALID_DEVICE_TYPES:
         raise ValueError(f"Invalid device_type {device_type!r}, expected one of {sorted(VALID_DEVICE_TYPES)}")
     if media is not None and media not in VALID_MEDIA:
@@ -167,7 +174,7 @@ async def search_recipes(
 
     async with httpx.AsyncClient(timeout=MC_API_REQUEST_TIMEOUT_SECONDS) as client:
         response = await client.get(url, params=params, headers={"Accept-Language": language})
-    response.raise_for_status()
+    _raise_for_public_status(response, f"Recipe search (page {page})")
     data = response.json()
 
     result_data = data.get("data", {})
@@ -199,7 +206,7 @@ async def get_recipe_filters(language: str = MC_API_DEFAULT_LANGUAGE) -> dict:
 
     async with httpx.AsyncClient(timeout=MC_API_REQUEST_TIMEOUT_SECONDS) as client:
         response = await client.get(url, headers={"Accept-Language": language})
-    response.raise_for_status()
+    _raise_for_public_status(response, "Fetching recipe filters")
     data = response.json()
 
     filters = data.get("data", {}).get("filters", [])
@@ -237,12 +244,25 @@ async def get_recipe(recipe_id: str, language: str = MC_API_DEFAULT_LANGUAGE) ->
     # published" for a user's own draft/private one). Retry via the authenticated
     # own-recipe endpoint so callers can still read their own recipes by id.
     if response.status_code not in (401, 403, 404, 409):
-        response.raise_for_status()
+        _raise_for_public_status(response, f"Fetching recipe {recipe_id}")
 
     try:
         data = await _call_proxy_api(
             f"api/v3/auth/user/recipes/{recipe_id}", method="GET", language=language
         )
+    except MCRequestError as exc:
+        # The own-recipe endpoint answers "Insufficient permission" for any recipe
+        # that is not the caller's. That hides the real cause, which is usually a
+        # public recipe that does not exist in the requested language.
+        if exc.api_code != API_CODE_INSUFFICIENT_PERMISSION:
+            raise
+        raise MCRequestError(
+            f"Recipe {recipe_id} was not found in language {language!r} "
+            f"(public API answered {response.status_code}) and it is not one of your "
+            "own recipes. Recipes exist per language: check the id, or retry with "
+            "the `language` the recipe was found in (search results carry it).",
+            status=response.status_code,
+        ) from None
     except auth.NotLoggedInError:
         raise MCRequestError(
             f"Recipe {recipe_id} is not publicly available ({response.status_code}). "
